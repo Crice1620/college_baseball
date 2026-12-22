@@ -2,6 +2,7 @@ library(baseballr)
 library(dplyr)
 library(stringr)
 library(tidyr)
+library(rvest)
 
 # Calculate Selection Monday for any year
 # NCAA Regionals start on the Friday falling between May 29 and June 4; Selection Monday is 4 days prior.
@@ -52,27 +53,31 @@ compute_ridge_dsr <- function(games_df, lambda = 10) {
   )
 }
 
-# Helper: Map team_name (e.g. "North Carolina Tar Heels") to conference using baseballr's static lookup
-get_conference_lookup <- function(team_df) {
-  lu <- tryCatch({
-    baseballr::ncaa_school_id_lu("") %>%
-      filter(division == 1, !is.na(school), !is.na(conference), conference != "") %>%
-      arrange(desc(year)) %>%
-      distinct(school, .keep_all = TRUE) %>%
-      select(school, conference) %>%
-      # Sort longest school name first so "North Carolina St." matches before "North Carolina"
-      arrange(desc(nchar(school)))
+# Helper: Scrape official D1 School -> Conference mapping from NCAA.com RPI table
+get_ncaa_conferences <- function(team_df) {
+  ncaa_lu <- tryCatch({
+    page <- read_html("https://ncaa.com")
+    tbl <- html_table(page, fill = TRUE)[[1]]
+    colnames(tbl)[1:4] <- c("Rank", "School", "Record", "Conf")
+    
+    tbl %>%
+      filter(!is.na(School), School != "School", !is.na(Conf), Conf != "Conf", Conf != "") %>%
+      mutate(clean_school = str_remove_all(School, "\\.")) %>%
+      distinct(clean_school, .keep_all = TRUE) %>%
+      arrange(desc(nchar(clean_school)))
   }, error = function(e) {
-    data.frame(school = character(), conference = character())
+    message("Warning: Could not fetch NCAA.com conference table: ", e$message)
+    data.frame(clean_school = character(), Conf = character())
   })
   
-  if (nrow(lu) == 0) {
+  if (nrow(ncaa_lu) == 0) {
     return(team_df %>% select(team_id) %>% mutate(conference = NA_character_))
   }
   
   matched_conf <- sapply(team_df$team_name, function(tname) {
-    idx <- which(str_starts(tname, fixed(lu$school)))
-    if (length(idx) > 0) lu$conference[idx[1]] else NA_character_
+    clean_tname <- str_remove_all(tname, "\\.")
+    idx <- which(str_starts(clean_tname, fixed(ncaa_lu$clean_school)))
+    if (length(idx) > 0) ncaa_lu$Conf[idx[1]] else NA_character_
   })
   
   data.frame(
@@ -150,8 +155,8 @@ build_season_metrics <- function(season, cutoff_date = NULL, label_tourney = FAL
       .groups = "drop"
     )
   
-  # Match conferences by school name prefix
-  conf_lookup <- get_conference_lookup(team_wp)
+  # Fetch NCAA.com conference labels
+  conf_lookup <- get_ncaa_conferences(team_wp)
   
   # 2. OWP (excluding head-to-head games)
   team_owp <- resume_games %>%
@@ -239,13 +244,12 @@ build_season_metrics <- function(season, cutoff_date = NULL, label_tourney = FAL
     ) %>%
     arrange(rpi_rank)
   
-  # 7. Auto-label historical NCAA Tournament bids, Top 16 hosts, & exact Conference Champions
+  # 7. Auto-label NCAA Tournament bids, Top 16 hosts, & 1-per-conference AQs for future seasons (2027+)
   if (label_tourney && !is.null(cutoff_date)) {
     sel_mon <- as.Date(cutoff_date)
     reg_friday <- sel_mon + 4
     reg_monday <- reg_friday + 3
     
-    # Identify all 64 tournament teams & 16 hosts from Regional weekend
     regional_games <- parsed_games %>%
       filter(game_date >= reg_friday & game_date <= reg_monday)
     
@@ -255,9 +259,8 @@ build_season_metrics <- function(season, cutoff_date = NULL, label_tourney = FAL
       pull(team_id) %>%
       unique()
     
-    # Every tournament team whose VERY LAST game during Conf Tourney week (Mon-Sun before Selection Monday)
-    # was a WIN won their conference tournament championship (eliminated teams end on a loss)
-    conf_tourney_champs <- parsed_games %>%
+    # Tournament teams whose final pre-Selection Monday game was a WIN (Conf Tourney Champions)
+    aq_candidates <- parsed_games %>%
       filter(game_date >= (sel_mon - 6) & game_date < sel_mon, team_id %in% tourney_teams) %>%
       group_by(team_id) %>%
       arrange(desc(game_date), desc(contest_id)) %>%
@@ -270,21 +273,19 @@ build_season_metrics <- function(season, cutoff_date = NULL, label_tourney = FAL
       mutate(
         made_tourney = as.integer(team_id %in% tourney_teams),
         is_host = as.integer(team_id %in% host_teams),
-        is_likely_aq = as.integer(
-          made_tourney == 1 & (team_id %in% conf_tourney_champs | rpi_rank > 55)
-        )
+        raw_aq_flag = as.integer(made_tourney == 1 & (team_id %in% aq_candidates | rpi_rank > 55))
       ) %>%
       group_by(conference) %>%
       mutate(
-        # Fallback for leagues without a conference tournament (e.g., Pac-12 pre-2022 / Ivy League pre-2023)
-        is_likely_aq = ifelse(
-          !is.na(conference) & sum(is_likely_aq) == 0 & made_tourney == 1 & rpi_rank == min(rpi_rank[made_tourney == 1]),
-          1L,
-          is_likely_aq
+        is_likely_aq = case_when(
+          is.na(conference) | conference == "DI Independent" ~ 0L,
+          sum(raw_aq_flag) >= 1 ~ as.integer(raw_aq_flag == 1 & row_number() == which(raw_aq_flag == 1)[1]),
+          sum(made_tourney) >= 1 ~ as.integer(made_tourney == 1 & rpi_rank == min(rpi_rank[made_tourney == 1])),
+          TRUE ~ 0L
         )
       ) %>%
-      ungroup()
-  }
-  
-  return(team_sheets)
+      ungroup() %>%
+      select(-raw_aq_flag)
+}
+return(team_sheets)
 }
