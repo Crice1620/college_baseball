@@ -19,10 +19,14 @@ jobs:
           use-public-rspm: true
 
       - name: Install R dependencies
-        run: |
-          install.packages(c("dplyr", "tidyr", "stringr", "remotes"), repos = "https://r-project.org")
-          remotes::install_github("BillPetti/baseballr")
-        shell: Rscript {0}
+        uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          packages: |
+            any::dplyr
+            any::tidyr
+            any::stringr
+            BillPetti/baseballr
+
 
       - name: Run historical data builder and model trainer
         run: Rscript R/02_train_history.R
