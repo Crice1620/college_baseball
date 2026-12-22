@@ -58,10 +58,12 @@ build_season_metrics <- function(season, cutoff_date = NULL, label_tourney = FAL
   message("Fetching schedule for season: ", season)
   raw_games <- load_ncaa_baseball_schedule(seasons = season)
   
-  # Fetch conference lookup for the season
+  # Use baseballr's built-in static lookup table for conference mapping (works offline without scraping)
   conf_lookup <- tryCatch({
-    ncaa_teams(year = season, division = 1) %>%
+    baseballr::ncaa_school_id_lu("") %>%
+      filter(division == 1) %>%
       mutate(team_id = as.integer(team_id)) %>%
+      arrange(desc(year)) %>%
       select(team_id, conference) %>%
       distinct(team_id, .keep_all = TRUE)
   }, error = function(e) {
@@ -233,11 +235,19 @@ build_season_metrics <- function(season, cutoff_date = NULL, label_tourney = FAL
       pull(team_id) %>%
       unique()
     
-    # Identify exact Conference Tournament Champions (last game won during Conf Tourney week)
-    conf_tourney_winners <- parsed_games %>%
-      filter(game_date >= (sel_mon - 6) & game_date < sel_mon, win == 1) %>%
+    # Find each tournament team's VERY LAST game played during Conf Tourney week (Mon-Sun before Selection Monday)
+    last_week_games <- parsed_games %>%
+      filter(game_date >= (sel_mon - 6) & game_date < sel_mon, team_id %in% tourney_teams) %>%
+      group_by(team_id) %>%
+      arrange(desc(game_date), desc(contest_id)) %>%
+      slice(1) %>%
+      ungroup() %>%
+      filter(win == 1)
+    
+    # Take the latest championship winner per conference (avoids Saturday winners in Sunday-ending tourneys)
+    conf_champs <- last_week_games %>%
       left_join(conf_lookup, by = "team_id") %>%
-      filter(!is.na(conference), team_id %in% tourney_teams) %>%
+      filter(!is.na(conference)) %>%
       group_by(conference) %>%
       arrange(desc(game_date), desc(contest_id)) %>%
       slice(1) %>%
@@ -248,13 +258,15 @@ build_season_metrics <- function(season, cutoff_date = NULL, label_tourney = FAL
       mutate(
         made_tourney = as.integer(team_id %in% tourney_teams),
         is_host = as.integer(team_id %in% host_teams),
-        is_likely_aq = as.integer(team_id %in% conf_tourney_winners)
+        is_likely_aq = as.integer(
+          made_tourney == 1 & (team_id %in% conf_champs | rpi_rank > 55)
+        )
       ) %>%
       group_by(conference) %>%
       mutate(
-        # Fallback for leagues without a conference tournament (e.g., Ivy/Pac-12 in earlier years)
+        # Fallback for leagues without a conference tournament (e.g., Pac-12 pre-2022 / Ivy League pre-2023)
         is_likely_aq = ifelse(
-          sum(is_likely_aq) == 0 & made_tourney == 1 & rpi_rank == min(rpi_rank[made_tourney == 1]),
+          !is.na(conference) & sum(is_likely_aq) == 0 & made_tourney == 1 & rpi_rank == min(rpi_rank[made_tourney == 1]),
           1L,
           is_likely_aq
         )
