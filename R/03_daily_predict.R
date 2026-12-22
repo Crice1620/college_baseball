@@ -8,7 +8,17 @@ current_month <- as.integer(format(Sys.Date(), "%m"))
 active_season <- ifelse(current_month >= 10, as.integer(format(Sys.Date(), "%Y")) + 1L, as.integer(format(Sys.Date(), "%Y")))
 
 # Build live metrics up to today
-live_sheets <- build_season_metrics(season = active_season, cutoff_date = NULL, label_tourney = FALSE)
+live_sheets <- tryCatch({
+  build_season_metrics(season = active_season, cutoff_date = NULL, label_tourney = FALSE)
+}, error = function(e) {
+  message("No schedule data available yet for ", active_season, ": ", e$message)
+  return(NULL)
+})
+
+if (is.null(live_sheets) || nrow(live_sheets) == 0) {
+  message("Season ", active_season, " has no completed games yet. Exiting cleanly without overwriting current CSV.")
+  quit(save = "no", status = 0)
+}
 
 # Load trained committee model
 model_bundle <- readRDS("models/committee_model.rds")
