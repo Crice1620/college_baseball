@@ -25,8 +25,8 @@ jobs:
             any::dplyr
             any::tidyr
             any::stringr
+            any::rvest
             BillPetti/baseballr
-
 
       - name: Run daily bracket projection
         run: Rscript R/03_daily_predict.R
