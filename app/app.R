@@ -3,7 +3,7 @@ library(dplyr)
 library(DT)
 
 # Replace with your actual GitHub username and repository name
-DATA_URL <- "https://githubusercontent.com"
+DATA_URL <- https://github.com/Crice1620/college_baseball"
 
 ui <- fluidPage(
   titlePanel("NCAA D-I Baseball Bracketology & Team Sheets"),
