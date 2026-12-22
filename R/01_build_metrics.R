@@ -17,7 +17,6 @@ compute_ridge_dsr <- function(games_df, lambda = 10) {
   n_teams <- length(teams)
   team_idx <- setNames(seq_along(teams), teams)
   
-  # Use 1 row per unique game for design matrix
   uniq_games <- games_df %>%
     filter(team_id < opponent_id) %>%
     mutate(
@@ -53,22 +52,40 @@ compute_ridge_dsr <- function(games_df, lambda = 10) {
   )
 }
 
+# Helper: Map team_name (e.g. "North Carolina Tar Heels") to conference using baseballr's static lookup
+get_conference_lookup <- function(team_df) {
+  lu <- tryCatch({
+    baseballr::ncaa_school_id_lu("") %>%
+      filter(division == 1, !is.na(school), !is.na(conference), conference != "") %>%
+      arrange(desc(year)) %>%
+      distinct(school, .keep_all = TRUE) %>%
+      select(school, conference) %>%
+      # Sort longest school name first so "North Carolina St." matches before "North Carolina"
+      arrange(desc(nchar(school)))
+  }, error = function(e) {
+    data.frame(school = character(), conference = character())
+  })
+  
+  if (nrow(lu) == 0) {
+    return(team_df %>% select(team_id) %>% mutate(conference = NA_character_))
+  }
+  
+  matched_conf <- sapply(team_df$team_name, function(tname) {
+    idx <- which(str_starts(tname, fixed(lu$school)))
+    if (length(idx) > 0) lu$conference[idx[1]] else NA_character_
+  })
+  
+  data.frame(
+    team_id = team_df$team_id,
+    conference = as.character(matched_conf),
+    stringsAsFactors = FALSE
+  )
+}
+
 # Main function to build full team sheets for a given season
 build_season_metrics <- function(season, cutoff_date = NULL, label_tourney = FALSE) {
   message("Fetching schedule for season: ", season)
   raw_games <- load_ncaa_baseball_schedule(seasons = season)
-  
-  # Use baseballr's built-in static lookup table for conference mapping (works offline without scraping)
-  conf_lookup <- tryCatch({
-    baseballr::ncaa_school_id_lu("") %>%
-      filter(division == 1) %>%
-      mutate(team_id = as.integer(team_id)) %>%
-      arrange(desc(year)) %>%
-      select(team_id, conference) %>%
-      distinct(team_id, .keep_all = TRUE)
-  }, error = function(e) {
-    data.frame(team_id = integer(), conference = character())
-  })
   
   d1_ids <- raw_games %>%
     filter(division == 1) %>%
@@ -132,6 +149,9 @@ build_season_metrics <- function(season, cutoff_date = NULL, label_tourney = FAL
       neutral_record = paste0(sum(win[site == "Neutral"]), "-", sum(loss[site == "Neutral"])),
       .groups = "drop"
     )
+  
+  # Match conferences by school name prefix
+  conf_lookup <- get_conference_lookup(team_wp)
   
   # 2. OWP (excluding head-to-head games)
   team_owp <- resume_games %>%
@@ -235,23 +255,15 @@ build_season_metrics <- function(season, cutoff_date = NULL, label_tourney = FAL
       pull(team_id) %>%
       unique()
     
-    # Find each tournament team's VERY LAST game played during Conf Tourney week (Mon-Sun before Selection Monday)
-    last_week_games <- parsed_games %>%
+    # Every tournament team whose VERY LAST game during Conf Tourney week (Mon-Sun before Selection Monday)
+    # was a WIN won their conference tournament championship (eliminated teams end on a loss)
+    conf_tourney_champs <- parsed_games %>%
       filter(game_date >= (sel_mon - 6) & game_date < sel_mon, team_id %in% tourney_teams) %>%
       group_by(team_id) %>%
       arrange(desc(game_date), desc(contest_id)) %>%
       slice(1) %>%
       ungroup() %>%
-      filter(win == 1)
-    
-    # Take the latest championship winner per conference (avoids Saturday winners in Sunday-ending tourneys)
-    conf_champs <- last_week_games %>%
-      left_join(conf_lookup, by = "team_id") %>%
-      filter(!is.na(conference)) %>%
-      group_by(conference) %>%
-      arrange(desc(game_date), desc(contest_id)) %>%
-      slice(1) %>%
-      ungroup() %>%
+      filter(win == 1) %>%
       pull(team_id)
     
     team_sheets <- team_sheets %>%
@@ -259,7 +271,7 @@ build_season_metrics <- function(season, cutoff_date = NULL, label_tourney = FAL
         made_tourney = as.integer(team_id %in% tourney_teams),
         is_host = as.integer(team_id %in% host_teams),
         is_likely_aq = as.integer(
-          made_tourney == 1 & (team_id %in% conf_champs | rpi_rank > 55)
+          made_tourney == 1 & (team_id %in% conf_tourney_champs | rpi_rank > 55)
         )
       ) %>%
       group_by(conference) %>%
