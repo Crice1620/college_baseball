@@ -5,7 +5,7 @@ dir.create("data/current", showWarnings = FALSE, recursive = TRUE)
 
 # Determine active baseball season year (if Oct-Dec, use upcoming spring season; otherwise current year)
 current_month <- as.integer(format(Sys.Date(), "%m"))
-active_season <- ifelse(current_month >= 10, as.integer(format(Sys.Date(), "%Y")) + 1L, as.integer(format(Sys.Date(), "%Y")))
+active_season <- ifelse(current_month >= 10, as.integer(format(Sys.Date(), "%Y")), as.integer(format(Sys.Date(), "%Y")))
 
 # Build live metrics up to today
 live_sheets <- tryCatch({
