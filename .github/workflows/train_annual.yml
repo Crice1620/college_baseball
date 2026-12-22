@@ -1,6 +1,9 @@
 name: Annual Historical Model Training
 
 on:
+  schedule:
+    # Runs at 08:00 UTC on October 15 every year
+    - cron: '0 8 15 10 *'
   workflow_dispatch:
 
 permissions:
@@ -25,8 +28,8 @@ jobs:
             any::dplyr
             any::tidyr
             any::stringr
+            any::rvest
             BillPetti/baseballr
-
 
       - name: Run historical data builder and model trainer
         run: Rscript R/02_train_history.R
@@ -37,7 +40,4 @@ jobs:
           git config --local user.name "github-actions[bot]"
           git add data/historical/ models/
           git diff --quiet && git diff --staged --quiet || git commit -m "Annual model retrain & LOSO validation ($(date +%Y))"
-          git push
-          git add data/historical/ models/committee_model.rds
-          git diff --quiet && git diff --staged --quiet || git commit -m "Annual model retrain ($(date +%Y))"
           git push
