@@ -61,6 +61,7 @@ build_season_metrics <- function(season, cutoff_date = NULL, label_tourney = FAL
   # Fetch conference lookup for the season
   conf_lookup <- tryCatch({
     ncaa_teams(year = season, division = 1) %>%
+      mutate(team_id = as.integer(team_id)) %>%
       select(team_id, conference) %>%
       distinct(team_id, .keep_all = TRUE)
   }, error = function(e) {
@@ -69,10 +70,15 @@ build_season_metrics <- function(season, cutoff_date = NULL, label_tourney = FAL
   
   d1_ids <- raw_games %>%
     filter(division == 1) %>%
+    mutate(team_id = as.integer(team_id)) %>%
     pull(team_id) %>%
     unique()
   
   parsed_games <- raw_games %>%
+    mutate(
+      team_id = as.integer(team_id),
+      opponent_id = as.integer(opponent_id)
+    ) %>%
     filter(
       division == 1,
       opponent_id %in% d1_ids,
@@ -110,7 +116,7 @@ build_season_metrics <- function(season, cutoff_date = NULL, label_tourney = FAL
   team_wp <- resume_games %>%
     group_by(team_id, team_name) %>%
     summarise(
-      season = season,
+      season = first(season),
       games_played = n(),
       wins = sum(win),
       losses = sum(loss),
