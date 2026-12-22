@@ -175,12 +175,15 @@ build_season_metrics <- function(season, cutoff_date = NULL, label_tourney = FAL
         (site == "Home" & opp_rpi_rank <= 25) |
         (site == "Neutral" & opp_rpi_rank <= 40) |
         (site == "Road" & opp_rpi_rank <= 60) ~ "Q1",
+
         (site == "Home" & opp_rpi_rank <= 50) |
         (site == "Neutral" & opp_rpi_rank <= 80) |
         (site == "Road" & opp_rpi_rank <= 120) ~ "Q2",
+
         (site == "Home" & opp_rpi_rank <= 100) |
         (site == "Neutral" & opp_rpi_rank <= 160) |
         (site == "Road" & opp_rpi_rank <= 240) ~ "Q3",
+
         TRUE ~ "Q4"
       )
     ) %>%
@@ -208,11 +211,13 @@ build_season_metrics <- function(season, cutoff_date = NULL, label_tourney = FAL
     ) %>%
     arrange(rpi_rank)
   
-  # 7. Auto-label historical NCAA Tournament bids & Top 16 hosts
+  # 7. Auto-label historical NCAA Tournament bids, Top 16 hosts, & exact Conference Champions
   if (label_tourney && !is.null(cutoff_date)) {
-    reg_friday <- as.Date(cutoff_date) + 4
+    sel_mon <- as.Date(cutoff_date)
+    reg_friday <- sel_mon + 4
     reg_monday <- reg_friday + 3
     
+    # Identify all 64 tournament teams & 16 hosts from Regional weekend
     regional_games <- parsed_games %>%
       filter(game_date >= reg_friday & game_date <= reg_monday)
     
@@ -222,20 +227,30 @@ build_season_metrics <- function(season, cutoff_date = NULL, label_tourney = FAL
       pull(team_id) %>%
       unique()
     
+    # Identify exact Conference Tournament Champions (last game won during Conf Tourney week)
+    conf_tourney_winners <- parsed_games %>%
+      filter(game_date >= (sel_mon - 6) & game_date < sel_mon, win == 1) %>%
+      left_join(conf_lookup, by = "team_id") %>%
+      filter(!is.na(conference), team_id %in% tourney_teams) %>%
+      group_by(conference) %>%
+      arrange(desc(game_date), desc(contest_id)) %>%
+      slice(1) %>%
+      ungroup() %>%
+      pull(team_id)
+    
     team_sheets <- team_sheets %>%
       mutate(
         made_tourney = as.integer(team_id %in% tourney_teams),
-        is_host = as.integer(team_id %in% host_teams)
+        is_host = as.integer(team_id %in% host_teams),
+        is_likely_aq = as.integer(team_id %in% conf_tourney_winners)
       ) %>%
       group_by(conference) %>%
       mutate(
-        # Approximate historical AQ: lowest-RPI tournament team in each conference if non-host/non-top-40
-        conf_tourney_count = sum(made_tourney),
-        is_likely_aq = as.integer(
-          made_tourney == 1 &
-          !is.na(conference) &
-          rpi_rank == max(rpi_rank[made_tourney == 1], na.rm = TRUE) &
-          rpi_rank > 45
+        # Fallback for leagues without a conference tournament (e.g., Ivy/Pac-12 in earlier years)
+        is_likely_aq = ifelse(
+          sum(is_likely_aq) == 0 & made_tourney == 1 & rpi_rank == min(rpi_rank[made_tourney == 1]),
+          1L,
+          is_likely_aq
         )
       ) %>%
       ungroup()
