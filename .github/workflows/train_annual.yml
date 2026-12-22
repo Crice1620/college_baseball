@@ -1,9 +1,6 @@
 name: Annual Historical Model Training
 
 on:
-  schedule:
-    # Runs at 08:00 UTC on October 15 every year
-    - cron: '0 8 15 10 *'
   workflow_dispatch:
 
 permissions:
